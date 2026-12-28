@@ -6,6 +6,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CreateResponseRequest {
   pub model: String,
+  pub background: bool,
   pub input: Vec<InputItem>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub instructions: Option<String>,
@@ -305,7 +306,7 @@ pub struct SailResponse {
   pub usage: Option<Usage>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompletionWindow {
   Asap,
@@ -317,7 +318,6 @@ pub enum CompletionWindow {
 struct BackgroundRequest<'a> {
   #[serde(flatten)]
   request: &'a CreateResponseRequest,
-  background: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   service_tier: Option<CompletionWindow>,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -399,10 +399,6 @@ async fn send(
     .header("Idempotency-Key", idempotency_key)
     .json(&BackgroundRequest {
       request,
-      background: matches!(
-        completion_window,
-        Some(CompletionWindow::Balanced | CompletionWindow::Flex)
-      ),
       service_tier: completion_window,
       metadata: lora.map(|lora| Metadata { lora }),
       stream,

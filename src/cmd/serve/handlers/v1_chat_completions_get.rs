@@ -9,10 +9,10 @@ use uhttp::Response;
 
 use super::HandlerContext;
 use super::internal::Delta;
+use super::internal::Model;
 use super::internal::Summary;
 use super::internal::access_token;
-use super::internal::match_alias;
-use super::internal::split_lora;
+use super::internal::parse_model;
 use crate::platform::sail;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -83,18 +83,19 @@ async fn handle_blocking(
   access_token: &str,
   mut summary: Summary,
 ) -> uhttp::HandlerResult {
-  let (alias, lora) = match body["model"]
+  let model = match body["model"]
     .as_str()
     .context("missing model")
-    .and_then(split_lora)
+    .and_then(parse_model)
   {
     Ok(model) => model,
     Err(error) => return error_response(res, &mut summary, 400, "invalid_request_error", &error),
   };
-  summary.model(alias);
-  summary.tier = completion_window(alias);
+  summary.model(&model.id);
+  summary.tier = model.tier;
+  summary.background = model.background;
 
-  let request = match to_sail_request(&body, alias) {
+  let request = match to_sail_request(&body, &model) {
     Ok(request) => request,
     Err(error) => return error_response(res, &mut summary, 400, "invalid_request_error", &error),
   };
@@ -105,8 +106,8 @@ async fn handle_blocking(
     &ctx.sail_api_base,
     access_token,
     &idempotency_key,
-    completion_window(alias),
-    lora,
+    model.tier,
+    model.lora.as_deref(),
     &request,
   )
   .await
@@ -168,33 +169,33 @@ async fn handle_stream(
   access_token: &str,
   mut summary: Summary,
 ) -> uhttp::HandlerResult {
-  let (alias, lora) = match body["model"]
+  let model = match body["model"]
     .as_str()
     .context("missing model")
-    .and_then(split_lora)
+    .and_then(parse_model)
   {
     Ok(model) => model,
     Err(error) => return error_response(res, &mut summary, 400, "invalid_request_error", &error),
   };
-  summary.model(alias);
-  summary.tier = completion_window(alias);
+  summary.model(&model.id);
+  summary.tier = model.tier;
+  summary.background = model.background;
 
-  let request = match to_sail_request(&body, alias) {
+  let request = match to_sail_request(&body, &model) {
     Ok(request) => request,
     Err(error) => return error_response(res, &mut summary, 400, "invalid_request_error", &error),
   };
 
   let idempotency_key = uuid::Uuid::new_v4().to_string();
   let include_usage = body["stream_options"]["include_usage"].as_bool() == Some(true);
-  let window = completion_window(alias);
-  if window == Some(sail::CompletionWindow::Asap) {
+  if !model.background {
     let mut events = match sail::create_streaming_response(
       &ctx.client,
       &ctx.sail_api_base,
       access_token,
       &idempotency_key,
-      window,
-      lora,
+      model.tier,
+      model.lora.as_deref(),
       &request,
     )
     .await
@@ -217,8 +218,8 @@ async fn handle_stream(
     &ctx.sail_api_base,
     access_token,
     &idempotency_key,
-    window,
-    lora,
+    model.tier,
+    model.lora.as_deref(),
     &request,
   )
   .await
@@ -565,18 +566,9 @@ async fn wait_for_completion(
   Ok(response)
 }
 
-fn completion_window(alias: &str) -> Option<sail::CompletionWindow> {
-  match alias {
-    "deepseek-flash" | "glm-latest" => Some(sail::CompletionWindow::Asap),
-    "deepseek-flash-flex" | "glm-latest-flex" => Some(sail::CompletionWindow::Flex),
-    "deepseek-flash-balanced" | "glm-latest-balanced" => Some(sail::CompletionWindow::Balanced),
-    _ => None,
-  }
-}
-
 fn to_sail_request(
   body: &Value,
-  alias: &str,
+  model: &Model,
 ) -> anyhow::Result<sail::CreateResponseRequest> {
   let mut input = Vec::new();
   for message in body["messages"].as_array().context("missing messages")? {
@@ -628,17 +620,12 @@ fn to_sail_request(
       generate_summary: Some(sail::ReasoningSummary::Auto),
     });
 
-  let glm = matches!(
-    alias,
-    "glm-latest" | "glm-latest-balanced" | "glm-latest-flex"
-  );
-  let deepseek = matches!(
-    alias,
-    "deepseek-flash" | "deepseek-flash-balanced" | "deepseek-flash-flex"
-  );
+  let glm = model.id == "zai-org/GLM-5.3";
+  let deepseek = model.id.starts_with("deepseek-ai/DeepSeek-V4.1-Flash");
 
   Ok(sail::CreateResponseRequest {
-    model: match_alias(alias).to_string(),
+    model: model.id.clone(),
+    background: model.background,
     input,
     instructions: None,
     tools,
@@ -1049,7 +1036,7 @@ mod tests {
     let (logs, _guard) = capture_logs();
     let server = proxy(fake_sail().await).await;
 
-    let mut res = post_stream(&server, "deepseek-flash").await;
+    let mut res = post_stream(&server, "deepseek-ai/DeepSeek-V4.1-Flash-1214").await;
     while !String::from_utf8_lossy(&res.chunk().await.unwrap().unwrap()).contains("\"hi\"") {}
     drop(res);
 
@@ -1072,7 +1059,11 @@ mod tests {
     let (sail_api_base, sail) = fake_background_sail(polls.clone()).await;
     let server = proxy(sail_api_base).await;
 
-    let mut res = post_stream(&server, "deepseek-flash-flex").await;
+    let mut res = post_stream(
+      &server,
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214?tier=flex&mode=background",
+    )
+    .await;
     res.chunk().await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_secs(5)).await;
     drop(res);
@@ -1103,7 +1094,11 @@ mod tests {
     let (sail_api_base, sail) = fake_background_sail(polls.clone()).await;
     let server = proxy(sail_api_base).await;
 
-    let request = post(&server, "deepseek-flash-flex", false);
+    let request = post(
+      &server,
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214?tier=flex&mode=background",
+      false,
+    );
     assert!(
       tokio::time::timeout(Duration::from_millis(200), request)
         .await

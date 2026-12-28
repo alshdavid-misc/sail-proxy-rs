@@ -20,6 +20,7 @@ pub struct Summary {
   client_req: Option<String>,
   model: Option<String>,
   pub tier: Option<sail::CompletionWindow>,
+  pub background: bool,
   pub stream: bool,
   pub in_bytes: usize,
   sail_id: Option<String>,
@@ -55,6 +56,7 @@ impl Summary {
       client_req: client_req.and_then(token),
       model: None,
       tier: None,
+      background: false,
       stream: false,
       in_bytes: 0,
       sail_id: None,
@@ -81,9 +83,9 @@ impl Summary {
 
   pub fn model(
     &mut self,
-    alias: &str,
+    model: &str,
   ) {
-    self.model = token(alias);
+    self.model = token(model);
   }
 
   pub fn headers(&mut self) {
@@ -287,12 +289,12 @@ impl fmt::Display for Summary {
     field(f, "error", self.failure.as_ref().map(|(_, error)| error))?;
     if outcome == "client_disconnect" {
       // Neither is a confirmed cancel: Sail may keep generating after a dropped stream, and does after an abandoned background poll.
-      let upstream = match self.tier {
-        Some(sail::CompletionWindow::Asap) => "dropped_stream",
-        Some(sail::CompletionWindow::Balanced | sail::CompletionWindow::Flex) => {
-          "abandoned_background"
-        }
-        None => "dropped_request",
+      let upstream = if self.background {
+        "abandoned_background"
+      } else if self.stream {
+        "dropped_stream"
+      } else {
+        "dropped_request"
       };
       write!(f, " upstream={upstream}")?;
     }
@@ -424,7 +426,7 @@ mod tests {
   #[tokio::test(start_paused = true)]
   async fn outcome_defaults_to_client_disconnect() {
     let mut summary = Summary::new(Some("has space"), Duration::from_secs(5));
-    summary.tier = Some(sail::CompletionWindow::Flex);
+    summary.background = true;
     let line = summary.to_string();
     assert!(
       line.ends_with(" outcome=client_disconnect upstream=abandoned_background"),
