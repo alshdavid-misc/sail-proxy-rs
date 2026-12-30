@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **This project has moved to [alshlabs/binutils](https://github.com/alshlabs/binutils)**. This repository is no longer maintained and publishes no new releases.
+
 # sail-proxy-rs
 
 An OpenAI Chat Completions proxy for [Sail Research](https://docs.sailresearch.com), including its background-only `flex` tier.

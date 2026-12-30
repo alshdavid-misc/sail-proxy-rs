@@ -8,14 +8,14 @@ defaults:
   run:
     shell: bash
 
+# Publishing is disabled, this project moved to https://github.com/alshlabs/binutils
 on:
-  push:
-    branches:
-      - "main"
+  workflow_dispatch:
 
 jobs:
   version:
     name: 🌐 Auto Version Increment
+    if: false
     runs-on: ubuntu-24.04
     outputs:
       VERSION: ${{ steps.generate.outputs.VERSION }}
